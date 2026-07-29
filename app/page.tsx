@@ -79,14 +79,15 @@ export default function PresencaApp() {
     }
   };
 
-  // 3. A Nova Câmera (react-zxing)
+  // 3. A Nova Câmera (react-zxing) corrigida para passar no Vercel (any)
   const { ref } = useZxing({
-    // Se a tela estiver carregando, for modo manual ou já deu sucesso, pausa a câmera de verdade
     paused: status === "loading" || status === "success" || fallbackMode,
-    constraints: { video: { facingMode: "environment" } }, // Força a câmera traseira
-    onDecodeResult(result) {
+    constraints: { video: { facingMode: "environment" } },
+    onDecodeResult(result: any) {
       if (!isProcessing.current) {
-        registerAttendance(result.getText());
+        // Mapeamento dinâmico para evitar erros de tipagem no servidor
+        const qrText = result.getText ? result.getText() : result.rawValue || result.text;
+        registerAttendance(qrText);
       }
     },
   });
@@ -131,7 +132,6 @@ export default function PresencaApp() {
               </div>
             )}
 
-            {/* A mágica acontece aqui: A tag video controlada pelo React */}
             <div className="w-full rounded-xl overflow-hidden border-2 border-dashed border-gray-300 min-h-[250px] bg-black flex items-center justify-center">
               <video ref={ref} className="w-full h-full object-cover" />
             </div>
