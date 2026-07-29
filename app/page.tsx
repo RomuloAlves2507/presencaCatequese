@@ -1,8 +1,8 @@
 "use client";
 
 import { useEffect, useState, useRef } from "react";
-import { Html5Qrcode } from "html5-qrcode";
-import { CheckCircle2, UserSearch, QrCode, Loader2 } from "lucide-react"; // <-- Adicionamos o Loader2 aqui
+import { CheckCircle2, UserSearch, QrCode, Loader2 } from "lucide-react";
+import { useZxing } from "react-zxing";
 
 export default function PresencaApp() {
   const [themes, setThemes] = useState<string[]>([]);
@@ -13,10 +13,9 @@ export default function PresencaApp() {
   const [fallbackMode, setFallbackMode] = useState(false);
   const [searchQuery, setSearchQuery] = useState("");
   
-  const scannerRef = useRef<Html5Qrcode | null>(null);
   const isProcessing = useRef(false);
-  const isScannerInitialized = useRef(false);
 
+  // 1. Carrega os dados da planilha
   useEffect(() => {
     fetch("/api/data")
       .then(res => res.json())
@@ -24,56 +23,28 @@ export default function PresencaApp() {
         if (Array.isArray(data.themes) && Array.isArray(data.names)) {
           setThemes(data.themes);
           setNames(data.names);
-          if (data.themes.length > 0) setSelectedTheme(data.themes[0]);
         }
       })
       .catch(err => console.error("Erro na API de dados:", err));
   }, []);
 
-  useEffect(() => {
-    if (isScannerInitialized.current) return;
-    isScannerInitialized.current = true;
-
-    const startCamera = async () => {
-      scannerRef.current = new Html5Qrcode("reader");
-      try {
-        await scannerRef.current.start(
-          { facingMode: "environment" },
-          { fps: 10, qrbox: { width: 250, height: 250 } },
-          (decodedText) => {
-            if (!isProcessing.current) {
-              registerAttendance(decodedText);
-            }
-          },
-          () => {} 
-        );
-      } catch (err) {
-        console.error("Erro na câmera", err);
-      }
-    };
-
-    setTimeout(startCamera, 500);
-
-    return () => {
-      if (scannerRef.current) {
-        scannerRef.current.stop().catch(() => {});
-      }
-    };
-  }, []);
-
   const playSuccessSound = () => {
     try {
-      // Som curto para avisar que processou com sucesso
       const audio = new Audio('data:audio/wav;base64,UklGRl9vT19XQVZFZm10IBAAAAABAAEAQB8AAEAfAAABAAgAZGF0YU'); 
       audio.volume = 0.5;
       audio.play().catch(() => {});
     } catch(e) {}
   };
 
+  // 2. Função Central de Registro
   const registerAttendance = async (name: string) => {
-    if (!selectedTheme || isProcessing.current) return;
+    if (!selectedTheme) {
+      alert("⚠️ Atenção: Você precisa selecionar o Tema do encontro no topo da tela antes de registrar!");
+      return;
+    }
+
+    if (isProcessing.current) return;
     
-    // Trava ativada! Começa a mostrar a tela de "Loading"
     isProcessing.current = true;
     setStatus("loading");
     
@@ -86,7 +57,7 @@ export default function PresencaApp() {
 
       if (res.ok) {
         const data = await res.json();
-        setSuccessName(data.name);
+        setSuccessName(data.name || name);
         setStatus("success");
         playSuccessSound();
         setSearchQuery(""); 
@@ -97,7 +68,7 @@ export default function PresencaApp() {
         }, 2000);
       } else {
         const errorData = await res.json();
-        alert(`⚠️ Falha no Registro!\n\nMotivo: ${errorData.error}\nDado recebido: "${name}"`);
+        alert(`⚠️ Falha no Registro!\n\nMotivo: ${errorData.error}\nDado lido: "${name}"`);
         setStatus("idle");
         setTimeout(() => { isProcessing.current = false; }, 1000);
       }
@@ -107,6 +78,18 @@ export default function PresencaApp() {
       setTimeout(() => { isProcessing.current = false; }, 1000);
     }
   };
+
+  // 3. A Nova Câmera (react-zxing)
+  const { ref } = useZxing({
+    // Se a tela estiver carregando, for modo manual ou já deu sucesso, pausa a câmera de verdade
+    paused: status === "loading" || status === "success" || fallbackMode,
+    constraints: { video: { facingMode: "environment" } }, // Força a câmera traseira
+    onDecodeResult(result) {
+      if (!isProcessing.current) {
+        registerAttendance(result.getText());
+      }
+    },
+  });
 
   return (
     <main className="min-h-screen bg-gray-50 flex flex-col items-center p-4 font-sans text-gray-800">
@@ -120,6 +103,7 @@ export default function PresencaApp() {
             value={selectedTheme}
             onChange={(e) => setSelectedTheme(e.target.value)}
           >
+            <option value="" disabled>Selecione o encontro...</option>
             {themes?.map(t => <option key={t} value={t}>{t}</option>)}
           </select>
         </div>
@@ -139,16 +123,19 @@ export default function PresencaApp() {
           {/* CÂMERA COM OVERLAY DE LOADING */}
           <div className={`w-full relative flex-col items-center ${fallbackMode ? "hidden" : "flex"}`}>
             
-            {/* Tela de Loading que aparece em cima do vídeo enquanto a Planilha processa */}
             {status === "loading" && (
               <div className="absolute inset-0 bg-white/90 z-10 flex flex-col items-center justify-center rounded-xl animate-in fade-in">
                 <Loader2 size={48} className="text-emerald-600 animate-spin mb-4" />
                 <p className="text-emerald-700 font-bold text-lg">Sincronizando...</p>
-                <p className="text-sm text-gray-500 mt-2 text-center px-4">Aguardando resposta do Google Sheets</p>
+                <p className="text-sm text-gray-500 mt-2 text-center px-4">Aguardando Google Sheets</p>
               </div>
             )}
 
-            <div id="reader" className="w-full rounded-xl overflow-hidden border-2 border-dashed border-gray-300 min-h-[250px]"></div>
+            {/* A mágica acontece aqui: A tag video controlada pelo React */}
+            <div className="w-full rounded-xl overflow-hidden border-2 border-dashed border-gray-300 min-h-[250px] bg-black flex items-center justify-center">
+              <video ref={ref} className="w-full h-full object-cover" />
+            </div>
+            
             <p className="mt-4 text-sm text-gray-500 font-medium">Aponte o QR Code do crachá</p>
           </div>
 
@@ -188,7 +175,7 @@ export default function PresencaApp() {
             {!fallbackMode ? (
               <><UserSearch size={20} /> Problemas na leitura? Digitar Nome</>
             ) : (
-              <><QrCode size={20} /> Voltar para o Leitor de QR Code</>
+              <><QrCode size={20} /> Voltar para a Câmera</>
             )}
           </button>
         </div>
